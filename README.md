@@ -6,6 +6,8 @@ Java 21 · Spring Boot 4.1 · PostgreSQL · Redis · Flyway · JUnit
 
 This is an original demo. It is **not** affiliated with any employer.
 
+**Live:** [clearbay.onrender.com](https://clearbay.onrender.com)
+
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/BigFiiish/clearbay)
 
 Free Render instance, in-memory H2, no Postgres/Redis required. Sleeps after ~15 minutes idle; first request after sleep can take 30–60s. Demo data resets on restart.
