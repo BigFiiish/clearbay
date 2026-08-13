@@ -1,0 +1,103 @@
+# Clearbay
+
+Multi-tenant 3PL operations API. A portfolio slice of the same problems as a warehouse SaaS: **tenant-scoped OAuth**, **sub-second inventory search**, an **MCP tool layer with guardrails**, a **configurable billing engine**, and **async jobs with retry**.
+
+Java 21 · Spring Boot 4.1 · PostgreSQL · Redis · Flyway · JUnit
+
+This is an original demo. It is **not** affiliated with any employer.
+
+## Why this exists
+
+Resume bullets are easy to claim and hard to show. Clearbay is a small, runnable service you can walk through in an interview:
+
+| Resume highlight | What Clearbay implements |
+| --- | --- |
+| Tenant-scoped OAuth 2.1 | Client-credentials JWT with a `tid` claim. Tenant is taken from the token only. `X-Tenant-Id` is ignored. |
+| Data isolation | Hibernate filter `tenant_id = :tid` on every operational table, plus repository queries that always include tenant id. |
+| Sub-second inventory search | One JPQL query (no N+1). Composite index `(tenant_id, sku)`. Cache key **includes tenant id** so Redis cannot leak across tenants. |
+| MCP action layer | JSON-RPC `tools/list` + `tools/call` with JSON Schema, unknown-field rejection, idempotent writes, audit log. |
+| Billing engine | Pricing rules, billing period, supplier grouping, currency + payment terms, idempotent invoice generation. |
+| Async + retry | Jobs persist first, run after commit, retry transient failures up to 3 attempts. |
+
+## Quick start
+
+Needs Java 21. Tests use in-memory H2 + Spring's simple cache (no Docker). Postgres + Redis are for local/runtime.
+
+```bash
+./mvnw verify
+```
+
+Windows: `mvnw.cmd verify` with `JAVA_HOME` pointing at JDK 21.
+
+Run against Postgres/Redis:
+
+```bash
+docker compose up -d
+./mvnw spring-boot:run
+```
+
+Demo clients (seeded on boot):
+
+| client_id | secret | tenant |
+| --- | --- | --- |
+| `acme-ops` | `acme-secret` | Acme (`11111111-...`) |
+| `globex-ops` | `globex-secret` | Globex (`22222222-...`) |
+
+```bash
+TOKEN=$(curl -s -X POST http://localhost:8080/oauth/token \
+  -H 'Content-Type: application/json' \
+  -d '{"grant_type":"client_credentials","client_id":"acme-ops","client_secret":"acme-secret"}' \
+  | jq -r .access_token)
+
+# Isolation: same SKU, different tenant data
+curl -s -H "Authorization: Bearer $TOKEN" 'http://localhost:8080/api/v1/inventory?sku=WIDGET-100'
+
+# Spoof header is ignored — tenant still comes from the JWT
+curl -s -H "Authorization: Bearer $TOKEN" -H 'X-Tenant-Id: 22222222-2222-2222-2222-222222222222' \
+  http://localhost:8080/api/v1/me
+
+# MCP tools
+curl -s -X POST http://localhost:8080/mcp \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
+## Architecture
+
+```
+JWT (tid) → TenantInterceptor → Hibernate filter + TenantContext
+                │
+                ├─ GET  /api/v1/inventory     one indexed query + tenant-safe cache
+                ├─ POST /api/v1/waves/{n}/release
+                ├─ POST /api/v1/invoices/generate
+                └─ POST /mcp                  schema → execute → audit
+                            │
+                            └─ jobs table → @Async worker (retry on TransientJobException)
+```
+
+Production would use a real authorization server (Keycloak, Cognito) instead of the built-in `/oauth/token`. The important part is the same: **tenant in the token, never from the client body**.
+
+## Interview talking points
+
+1. **Isolation is a data-layer problem.** A header the client sends is not a security boundary. The test `tenantTokenIgnoresSpoofedHeader` exists to make that explicit.
+2. **Cache keys are a security concern.** `inventorySearch` keys are `tenantId:sku:location`. A shared Redis without the tenant prefix would be a cross-tenant leak.
+3. **N+1 vs one query.** Search is a single `SELECT` with optional `LIKE` on an indexed `(tenant_id, sku)`. Wave load uses `JOIN FETCH` so lines are not lazy-loaded in a loop.
+4. **MCP guardrails.** Unknown JSON fields are rejected before execution. Writes require an idempotency key and replay from `audit_logs`.
+5. **Billing is configuration, not a fork.** Rules are per tenant (rate, currency, payment terms, optional supplier). Invoice generation is idempotent on `(tenant, period)`.
+6. **Jobs after commit.** Workers start `afterCommit` so they never race the insert. Transient failures retry; exhausted attempts go to `FAILED`.
+
+## API
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| POST | `/oauth/token` | Client credentials → JWT |
+| GET | `/api/v1/me` | Bound tenant (proves spoof header is ignored) |
+| GET | `/api/v1/inventory?sku=&location=` | Tenant-scoped search |
+| GET/POST | `/api/v1/waves/{waveNumber}` `/release` | Wave + async release |
+| POST/GET | `/api/v1/invoices/generate` `/{id}` | Billing engine |
+| GET | `/api/v1/jobs/{id}` | Job status |
+| POST | `/mcp` | JSON-RPC tools/list and tools/call |
+
+## License
+
+MIT
