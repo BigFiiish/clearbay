@@ -46,6 +46,7 @@
     button.primary { background: #134e4a; border-color: #2a9d8f; }
     button.active-acme { border-color: var(--acme); color: var(--acme); }
     button.active-globex { border-color: var(--globex); color: var(--globex); }
+    button.active-read { border-color: var(--warn); color: var(--warn); }
     main {
       display: grid;
       grid-template-columns: 1.2fr 0.8fr;
@@ -89,10 +90,11 @@
   <header>
     <div>
       <h1>Clearbay <span>ops console</span></h1>
-      <div class="sub">Multi-tenant 3PL demo — token tenant wins, spoof headers do not</div>
+      <div class="sub">Multi-tenant 3PL demo — token tenant wins, spoof headers do not. Read role cannot write.</div>
     </div>
     <div class="tenants">
       <button id="btn-acme" class="active-acme" onclick="switchTenant('acme')">Acme 3PL</button>
+      <button id="btn-read" onclick="switchTenant('acme-read')">Acme read-only</button>
       <button id="btn-globex" onclick="switchTenant('globex')">Globex Logistics</button>
     </div>
   </header>
@@ -118,7 +120,7 @@
           <button onclick="invoice()">Generate today's invoice</button>
           <button onclick="retryJob()">Retry-demo job</button>
         </div>
-        <p class="note">Writes go through the job worker (wave release, billing, retry). MCP rejects extra JSON fields.</p>
+        <p class="note">Writes go through the job worker (wave release, billing, retry). MCP rejects extra JSON fields. Switch to Acme read-only and try a write — you should get 403.</p>
       </section>
     </div>
     <section>
@@ -129,8 +131,9 @@
   </main>
   <script>
     const tenants = {
-      acme: { client_id: "acme-ops", client_secret: "acme-secret", label: "Acme 3PL" },
-      globex: { client_id: "globex-ops", client_secret: "globex-secret", label: "Globex Logistics" }
+      acme: { client_id: "acme-ops", client_secret: "acme-secret", label: "Acme 3PL (ops)" },
+      "acme-read": { client_id: "acme-read", client_secret: "acme-read-secret", label: "Acme 3PL (read-only)" },
+      globex: { client_id: "globex-ops", client_secret: "globex-secret", label: "Globex Logistics (ops)" }
     };
     let current = "acme";
     let token = null;
@@ -149,9 +152,10 @@
     async function switchTenant(name) {
       current = name;
       document.getElementById("btn-acme").className = name === "acme" ? "active-acme" : "";
+      document.getElementById("btn-read").className = name === "acme-read" ? "active-read" : "";
       document.getElementById("btn-globex").className = name === "globex" ? "active-globex" : "";
       document.getElementById("tenant-line").textContent =
-        "Signed in as " + tenants[name].label + ". X-Tenant-Id spoofing is ignored; isolation is the JWT tid claim.";
+        "Signed in as " + tenants[name].label + ". Writes (wave / invoice / retry) require ROLE_OPS; read-only gets 403.";
       await login();
       await loadInventory();
     }
@@ -169,66 +173,77 @@
     }
 
     async function loadInventory() {
-      const sku = document.getElementById("sku").value;
-      const data = await api("/api/v1/inventory?sku=" + encodeURIComponent(sku));
-      const rows = (data.items || []).map(i =>
-        `<tr><td>${i.sku}</td><td>${i.location}</td><td>${i.quantity}</td><td>${i.available}</td><td>${i.supplier}</td></tr>`
-      ).join("");
-      document.getElementById("inventory-body").innerHTML = rows || "<tr><td colspan='5'>No rows for this tenant</td></tr>";
-      show(data);
+      try {
+        const sku = document.getElementById("sku").value;
+        const data = await api("/api/v1/inventory?sku=" + encodeURIComponent(sku));
+        const rows = (data.items || []).map(i =>
+          `<tr><td>${i.sku}</td><td>${i.location}</td><td>${i.quantity}</td><td>${i.available}</td><td>${i.supplier}</td></tr>`
+        ).join("");
+        document.getElementById("inventory-body").innerHTML = rows || "<tr><td colspan='5'>No rows for this tenant</td></tr>";
+        show(data);
+      } catch (err) { show(err); }
     }
 
     async function mcpLookup() {
-      const sku = document.getElementById("sku").value;
-      const data = await api("/mcp", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "inventory.lookup", arguments: { sku } } })
-      });
-      show(data);
+      try {
+        const sku = document.getElementById("sku").value;
+        const data = await api("/mcp", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "inventory.lookup", arguments: { sku } } })
+        });
+        show(data);
+      } catch (err) { show(err); }
     }
 
     async function releaseWave() {
-      const data = await api("/mcp", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          jsonrpc: "2.0", id: 2, method: "tools/call",
-          params: { name: "wave.release", arguments: { waveNumber: "W-100" }, idempotencyKey: "ui-wave-" + Date.now() }
-        })
-      });
-      show(data);
+      try {
+        const data = await api("/mcp", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            jsonrpc: "2.0", id: 2, method: "tools/call",
+            params: { name: "wave.release", arguments: { waveNumber: "W-100" }, idempotencyKey: "ui-wave-" + Date.now() }
+          })
+        });
+        show(data);
+        await loadInventory();
+      } catch (err) { show(err); }
     }
 
     async function invoice() {
-      const d = new Date().toISOString().slice(0, 10);
-      const created = await api("/api/v1/invoices/generate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ periodStart: d, periodEnd: d })
-      });
-      for (let i = 0; i < 25; i++) {
-        const issued = await api("/api/v1/invoices/" + created.id);
-        if (issued.status === "ISSUED" || issued.status === "FAILED") {
-          show(issued);
-          return;
+      try {
+        const d = new Date().toISOString().slice(0, 10);
+        const created = await api("/api/v1/invoices/generate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ periodStart: d, periodEnd: d })
+        });
+        for (let i = 0; i < 25; i++) {
+          const issued = await api("/api/v1/invoices/" + created.id);
+          if (issued.status === "ISSUED" || issued.status === "FAILED") {
+            show(issued);
+            return;
+          }
+          await new Promise(r => setTimeout(r, 200));
         }
-        await new Promise(r => setTimeout(r, 200));
-      }
-      show(created);
+        show(created);
+      } catch (err) { show(err); }
     }
 
     async function retryJob() {
-      const created = await api("/api/v1/jobs/retry-demo", { method: "POST" });
-      for (let i = 0; i < 25; i++) {
-        const done = await api("/api/v1/jobs/" + created.id);
-        if (done.status === "SUCCEEDED" || done.status === "FAILED") {
-          show(done);
-          return;
+      try {
+        const created = await api("/api/v1/jobs/retry-demo", { method: "POST" });
+        for (let i = 0; i < 25; i++) {
+          const done = await api("/api/v1/jobs/" + created.id);
+          if (done.status === "SUCCEEDED" || done.status === "FAILED") {
+            show(done);
+            return;
+          }
+          await new Promise(r => setTimeout(r, 200));
         }
-        await new Promise(r => setTimeout(r, 200));
-      }
-      show(created);
+        show(created);
+      } catch (err) { show(err); }
     }
 
     function show(obj) {

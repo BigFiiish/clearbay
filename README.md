@@ -19,11 +19,13 @@ Resume bullets are easy to claim and hard to show. Clearbay is a small, runnable
 | Resume highlight | What Clearbay implements |
 | --- | --- |
 | Tenant-scoped OAuth 2.1 | Client-credentials JWT with a `tid` claim. Tenant is taken from the token only. `X-Tenant-Id` is ignored. |
+| RBAC from the token | `roles` claim becomes Spring `ROLE_OPS` / `ROLE_READ`. Read clients can search; writes return 403. |
 | Data isolation | Hibernate filter `tenant_id = :tid` on every operational table, plus repository queries that always include tenant id. |
-| Sub-second inventory search | One JPQL query (no N+1). Composite index `(tenant_id, sku)`. Cache key **includes tenant id** so Redis cannot leak across tenants. |
-| MCP action layer | JSON-RPC `tools/list` + `tools/call` with JSON Schema, unknown-field rejection, idempotent writes, audit log. |
+| Sub-second inventory search | One JPQL query (no N+1). Composite index `(tenant_id, sku)`. Cache key is `tenantId:version:sku:location` so Redis cannot leak across tenants. Mutating a wave bumps that tenant's version (other tenants keep their cache). |
+| MCP action layer | JSON-RPC `tools/list` + `tools/call` with JSON Schema, unknown-field rejection, idempotent writes, audit log. Write tools require `ROLE_OPS`. |
 | Billing engine | Pricing rules, billing period, supplier grouping, currency + payment terms, idempotent invoice generation. |
 | Async + retry | Jobs persist first, run after commit, retry transient failures up to 3 attempts. |
+| Request tracing | Every response has `X-Request-Id`. Logs include `request` + `tenant`. Inventory search records a Micrometer timer. |
 
 ## Quick start
 
@@ -38,7 +40,7 @@ $env:SPRING_PROFILES_ACTIVE = "demo"
 .\mvnw.cmd spring-boot:run
 ```
 
-Open [http://localhost:8080](http://localhost:8080). Switch Acme / Globex to see the same SKU isolated by JWT tenant.
+Open [http://localhost:8080](http://localhost:8080). Switch Acme / Acme read-only / Globex. Same SKU is isolated by JWT tenant; read-only cannot release a wave.
 
 ```bash
 ./mvnw verify
@@ -55,10 +57,11 @@ docker compose up -d
 
 Demo clients (seeded on boot):
 
-| client_id | secret | tenant |
-| --- | --- | --- |
-| `acme-ops` | `acme-secret` | Acme (`11111111-...`) |
-| `globex-ops` | `globex-secret` | Globex (`22222222-...`) |
+| client_id | secret | tenant | role |
+| --- | --- | --- | --- |
+| `acme-ops` | `acme-secret` | Acme (`11111111-...`) | ops (read + write) |
+| `acme-read` | `acme-read-secret` | Acme (`11111111-...`) | read (search only) |
+| `globex-ops` | `globex-secret` | Globex (`22222222-...`) | ops |
 
 ```bash
 TOKEN=$(curl -s -X POST http://localhost:8080/oauth/token \
@@ -77,17 +80,25 @@ curl -s -H "Authorization: Bearer $TOKEN" -H 'X-Tenant-Id: 22222222-2222-2222-22
 curl -s -X POST http://localhost:8080/mcp \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+
+# Read role: same tenant, writes are 403
+READ=$(curl -s -X POST http://localhost:8080/oauth/token \
+  -H 'Content-Type: application/json' \
+  -d '{"grant_type":"client_credentials","client_id":"acme-read","client_secret":"acme-read-secret"}' \
+  | jq -r .access_token)
+curl -s -o /dev/null -w '%{http_code}\n' -X POST http://localhost:8080/api/v1/waves/W-100/release \
+  -H "Authorization: Bearer $READ"
 ```
 
 ## Architecture
 
 ```
-JWT (tid) → TenantInterceptor → Hibernate filter + TenantContext
+JWT (tid + roles) → TenantInterceptor → Hibernate filter + TenantContext
                 │
-                ├─ GET  /api/v1/inventory     one indexed query + tenant-safe cache
-                ├─ POST /api/v1/waves/{n}/release
-                ├─ POST /api/v1/invoices/generate
-                └─ POST /mcp                  schema → execute → audit
+                ├─ GET  /api/v1/inventory     one indexed query + tenant-versioned cache
+                ├─ POST /api/v1/waves/{n}/release     ROLE_OPS; cache bump after reserve
+                ├─ POST /api/v1/invoices/generate     ROLE_OPS
+                └─ POST /mcp                  schema → role check → execute → audit
                             │
                             └─ jobs table → @Async worker (retry on TransientJobException)
 ```
@@ -97,11 +108,13 @@ Production would use a real authorization server (Keycloak, Cognito) instead of 
 ## Interview talking points
 
 1. **Isolation is a data-layer problem.** A header the client sends is not a security boundary. The test `tenantTokenIgnoresSpoofedHeader` exists to make that explicit.
-2. **Cache keys are a security concern.** `inventorySearch` keys are `tenantId:sku:location`. A shared Redis without the tenant prefix would be a cross-tenant leak.
-3. **N+1 vs one query.** Search is a single `SELECT` with optional `LIKE` on an indexed `(tenant_id, sku)`. Wave load uses `JOIN FETCH` so lines are not lazy-loaded in a loop.
-4. **MCP guardrails.** Unknown JSON fields are rejected before execution. Writes require an idempotency key and replay from `audit_logs`.
-5. **Billing is configuration, not a fork.** Rules are per tenant (rate, currency, payment terms, optional supplier). Invoice generation is idempotent on `(tenant, period)`.
-6. **Jobs after commit.** Workers start `afterCommit` so they never race the insert. Transient failures retry; exhausted attempts go to `FAILED`.
+2. **Authentication is not authorization.** JWT `roles` are mapped to Spring authorities. `acme-read` can search; wave release / invoice generate / MCP writes return 403. Test: `readRoleCanSearchButCannotWrite`.
+3. **Cache keys are a security concern.** Keys are `tenantId:version:sku:location`. A shared Redis without the tenant prefix would be a cross-tenant leak. Writes bump **that tenant's** version so other tenants keep their cache. Test: `waveReleaseBumpsTenantCacheSoAvailableQtyUpdates`.
+4. **N+1 vs one query.** Search is a single `SELECT` with optional `LIKE` on an indexed `(tenant_id, sku)`. Wave load uses `JOIN FETCH` so lines are not lazy-loaded in a loop.
+5. **MCP guardrails.** Unknown JSON fields are rejected before execution. Writes require an idempotency key, `ROLE_OPS`, and replay from `audit_logs`.
+6. **Billing is configuration, not a fork.** Rules are per tenant (rate, currency, payment terms, optional supplier). Invoice generation is idempotent on `(tenant, period)`.
+7. **Jobs after commit.** Workers start `afterCommit` so they never race the insert. Transient failures retry; exhausted attempts go to `FAILED`.
+8. **You cannot debug isolation bugs without request context.** `X-Request-Id` is echoed on every response; logs include `request` and `tenant`; inventory search emits `clearbay.inventory.search`.
 
 ## API
 

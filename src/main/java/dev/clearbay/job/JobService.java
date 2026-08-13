@@ -8,6 +8,7 @@ import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
 import org.hibernate.Session;
+import org.slf4j.MDC;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
@@ -85,6 +86,8 @@ public class JobService {
 	public void executeJob(UUID jobId) {
 		JobRecord job = jobs.findById(jobId).orElseThrow();
 		TenantContext.set(job.getTenantId());
+		MDC.put("tenantId", job.getTenantId().toString());
+		MDC.put("requestId", "job-" + jobId);
 		entityManager.unwrap(Session.class).enableFilter("tenantFilter").setParameter("tenantId", job.getTenantId());
 		try {
 			while (true) {
@@ -125,6 +128,8 @@ public class JobService {
 		}
 		finally {
 			TenantContext.clear();
+			MDC.remove("tenantId");
+			MDC.remove("requestId");
 		}
 	}
 

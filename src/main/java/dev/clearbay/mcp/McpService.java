@@ -3,12 +3,14 @@ package dev.clearbay.mcp;
 import dev.clearbay.audit.AuditService;
 import dev.clearbay.inventory.InventorySearchService;
 import dev.clearbay.job.JobService;
+import dev.clearbay.security.Roles;
 import dev.clearbay.tenant.TenantContext;
 import dev.clearbay.wave.WaveService;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -57,6 +59,9 @@ public class McpService {
 					yield inventory.search(String.valueOf(args.get("sku")), null);
 				}
 				case "wave.release" -> {
+					if (!Roles.hasOps(auth)) {
+						throw new AccessDeniedException("ROLE_OPS required for writes");
+					}
 					requireKeys(args, Set.of("waveNumber"));
 					if (idempotencyKey == null || idempotencyKey.isBlank()) {
 						throw new McpException("idempotencyKey is required for writes");
@@ -73,6 +78,10 @@ public class McpService {
 			String resultText = String.valueOf(result);
 			audit.record(tenantId, actor, "MCP", name, String.valueOf(args), resultText, "SUCCEEDED", idempotencyKey);
 			return Map.of("jsonrpc", "2.0", "result", result);
+		}
+		catch (AccessDeniedException ex) {
+			audit.record(tenantId, actor, "MCP", name, String.valueOf(args), ex.getMessage(), "REJECTED", idempotencyKey);
+			throw ex;
 		}
 		catch (McpException | IllegalArgumentException ex) {
 			audit.record(tenantId, actor, "MCP", name, String.valueOf(args), ex.getMessage(), "REJECTED", idempotencyKey);

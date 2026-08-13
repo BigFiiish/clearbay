@@ -2,6 +2,7 @@ package dev.clearbay;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -37,7 +38,10 @@ class ClearbayApplicationTests {
 						.header("X-Tenant-Id", "22222222-2222-2222-2222-222222222222"))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.tenantId").value("11111111-1111-1111-1111-111111111111"))
-				.andExpect(jsonPath("$.client").value("acme-ops"));
+				.andExpect(jsonPath("$.client").value("acme-ops"))
+				.andExpect(jsonPath("$.roles").value("ops"))
+				.andExpect(jsonPath("$.requestId").isNotEmpty())
+				.andExpect(header().exists("X-Request-Id"));
 	}
 
 	@Test
@@ -127,6 +131,61 @@ class ClearbayApplicationTests {
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.status").value("SUCCEEDED"))
 				.andExpect(jsonPath("$.attempts").value(3));
+	}
+
+	@Test
+	void readRoleCanSearchButCannotWrite() throws Exception {
+		String read = token("acme-read", "acme-read-secret");
+
+		mockMvc.perform(get("/api/v1/me").header("Authorization", "Bearer " + read))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.client").value("acme-read"))
+				.andExpect(jsonPath("$.roles").value("read"))
+				.andExpect(jsonPath("$.tenantId").value("11111111-1111-1111-1111-111111111111"));
+
+		mockMvc.perform(get("/api/v1/inventory").param("sku", "WIDGET-100").header("Authorization", "Bearer " + read))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.items[0].quantity").value(50));
+
+		mockMvc.perform(post("/mcp")
+						.header("Authorization", "Bearer " + read)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"inventory.lookup","arguments":{"sku":"WIDGET-100"}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result").exists());
+
+		mockMvc.perform(post("/api/v1/waves/W-100/release").header("Authorization", "Bearer " + read))
+				.andExpect(status().isForbidden());
+
+		mockMvc.perform(post("/api/v1/invoices/generate")
+						.header("Authorization", "Bearer " + read)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"periodStart":"2026-08-01","periodEnd":"2026-08-01"}
+								"""))
+				.andExpect(status().isForbidden());
+
+		mockMvc.perform(post("/mcp")
+						.header("Authorization", "Bearer " + read)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"wave.release","arguments":{"waveNumber":"W-100"},"idempotencyKey":"read-denied"}}
+								"""))
+				.andExpect(status().isForbidden());
+	}
+
+	@Test
+	void invoiceRejectsInvertedPeriod() throws Exception {
+		String acme = token("acme-ops", "acme-secret");
+		mockMvc.perform(post("/api/v1/invoices/generate")
+						.header("Authorization", "Bearer " + acme)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"periodStart":"2026-08-10","periodEnd":"2026-08-01"}
+								"""))
+				.andExpect(status().isBadRequest());
 	}
 
 	private String token(String clientId, String secret) throws Exception {

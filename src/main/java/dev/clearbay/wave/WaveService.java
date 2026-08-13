@@ -4,6 +4,7 @@ import dev.clearbay.api.ConflictException;
 import dev.clearbay.api.NotFoundException;
 import dev.clearbay.inventory.InventoryItem;
 import dev.clearbay.inventory.InventoryRepository;
+import dev.clearbay.inventory.InventorySearchService;
 import dev.clearbay.job.JobRecord;
 import dev.clearbay.job.JobService;
 import dev.clearbay.tenant.TenantContext;
@@ -18,11 +19,17 @@ public class WaveService {
 
 	private final WaveRepository waves;
 	private final InventoryRepository inventory;
+	private final InventorySearchService inventorySearch;
 	private final JobService jobs;
 
-	public WaveService(WaveRepository waves, InventoryRepository inventory, @Lazy JobService jobs) {
+	public WaveService(
+			WaveRepository waves,
+			InventoryRepository inventory,
+			InventorySearchService inventorySearch,
+			@Lazy JobService jobs) {
 		this.waves = waves;
 		this.inventory = inventory;
+		this.inventorySearch = inventorySearch;
 		this.jobs = jobs;
 	}
 
@@ -66,6 +73,7 @@ public class WaveService {
 		}
 		loaded.setStatus(Wave.Status.RELEASED);
 		loaded.setReleasedAt(Instant.now());
+		inventorySearch.evictCurrentTenant();
 	}
 
 	public record WaveView(String waveNumber, String status, Instant releasedAt, int lineCount) {

@@ -21,16 +21,17 @@ public class ClientSeeder implements ApplicationRunner {
 	@Override
 	@Transactional
 	public void run(ApplicationArguments args) {
-		upsert("acme-ops", "acme-secret", DemoTenants.ACME);
-		upsert("globex-ops", "globex-secret", DemoTenants.GLOBEX);
+		upsert("acme-ops", "acme-secret", DemoTenants.ACME, "ops");
+		upsert("globex-ops", "globex-secret", DemoTenants.GLOBEX, "ops");
+		upsert("acme-read", "acme-read-secret", DemoTenants.ACME, "read");
 	}
 
-	private void upsert(String clientId, String secret, java.util.UUID tenantId) {
+	private void upsert(String clientId, String secret, java.util.UUID tenantId, String roles) {
 		ApiClient client = clients.findByClientId(clientId).orElseGet(ApiClient::new);
 		client.setClientId(clientId);
 		client.setTenantId(tenantId);
 		client.setSecretHash(passwordEncoder.encode(secret));
-		client.setRoles("ops");
+		client.setRoles(roles);
 		clients.save(client);
 	}
 }

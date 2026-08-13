@@ -6,6 +6,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.util.UUID;
 import org.hibernate.Session;
+import org.slf4j.MDC;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
@@ -24,6 +25,7 @@ public class TenantInterceptor implements HandlerInterceptor {
 		if (auth instanceof JwtAuthenticationToken jwt) {
 			UUID tenantId = UUID.fromString(jwt.getToken().getClaimAsString("tid"));
 			TenantContext.set(tenantId);
+			MDC.put("tenantId", tenantId.toString());
 			entityManager.unwrap(Session.class)
 					.enableFilter("tenantFilter")
 					.setParameter("tenantId", tenantId);
@@ -34,5 +36,6 @@ public class TenantInterceptor implements HandlerInterceptor {
 	@Override
 	public void afterCompletion(HttpServletRequest request, HttpServletResponse response, Object handler, Exception ex) {
 		TenantContext.clear();
+		MDC.remove("tenantId");
 	}
 }
