@@ -6,7 +6,7 @@ Java 21 · Spring Boot 4.1 · PostgreSQL · Redis · Flyway · JUnit
 
 This is an original demo. It is **not** affiliated with any employer.
 
-**Live:** [clearbay.onrender.com](https://clearbay.onrender.com)
+**Live:** [clearbay.onrender.com](https://clearbay.onrender.com) · **Agent + evals:** [dockline.onrender.com](https://dockline.onrender.com)
 
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/BigFiiish/clearbay)
 
