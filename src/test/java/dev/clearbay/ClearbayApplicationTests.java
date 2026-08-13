@@ -24,6 +24,12 @@ class ClearbayApplicationTests {
 	private MockMvc mockMvc;
 
 	@Test
+	void homepageIsPublic() throws Exception {
+		mockMvc.perform(get("/"))
+				.andExpect(status().isOk());
+	}
+
+	@Test
 	void tenantTokenIgnoresSpoofedHeader() throws Exception {
 		String acme = token("acme-ops", "acme-secret");
 		mockMvc.perform(get("/api/v1/me")

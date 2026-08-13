@@ -21,7 +21,18 @@ Resume bullets are easy to claim and hard to show. Clearbay is a small, runnable
 
 ## Quick start
 
-Needs Java 21. Tests use in-memory H2 + Spring's simple cache (no Docker). Postgres + Redis are for local/runtime.
+Needs Java 21. Tests use in-memory H2 + Spring's simple cache (no Docker). Postgres + Redis are for a production-like local run.
+
+**Clickable demo (no Docker):**
+
+```bash
+# Windows
+$env:JAVA_HOME = "C:\Program Files\Microsoft\jdk-21.0.12.8-hotspot"
+$env:SPRING_PROFILES_ACTIVE = "demo"
+.\mvnw.cmd spring-boot:run
+```
+
+Open [http://localhost:8080](http://localhost:8080). Switch Acme / Globex to see the same SKU isolated by JWT tenant.
 
 ```bash
 ./mvnw verify

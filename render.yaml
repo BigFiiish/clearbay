@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: clearbay
+    runtime: docker
+    plan: free
+    healthCheckPath: /actuator/health
+    envVars:
+      - key: SPRING_PROFILES_ACTIVE
+        value: demo
+      - key: CLEARBAY_JWT_SECRET
+        generateValue: true

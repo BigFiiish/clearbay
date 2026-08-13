@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Clearbay — 3PL ops console</title>
+  <style>
+    :root {
+      --bg: #0b1220;
+      --panel: #121a2b;
+      --line: #243049;
+      --text: #e7eefc;
+      --muted: #93a0b8;
+      --accent: #3dd6c6;
+      --warn: #f0b429;
+      --danger: #ff6b7a;
+      --acme: #7aa2ff;
+      --globex: #c084fc;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI", system-ui, sans-serif;
+      background: radial-gradient(1200px 500px at 10% -10%, #16324d 0%, var(--bg) 45%);
+      color: var(--text);
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 20px 24px;
+      border-bottom: 1px solid var(--line);
+    }
+    h1 { margin: 0; font-size: 1.15rem; letter-spacing: 0.04em; }
+    h1 span { color: var(--accent); }
+    .sub { color: var(--muted); font-size: 0.85rem; margin-top: 4px; }
+    .tenants { display: flex; gap: 8px; }
+    button, select {
+      background: #1b2740;
+      color: var(--text);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 8px 12px;
+      cursor: pointer;
+    }
+    button.primary { background: #134e4a; border-color: #2a9d8f; }
+    button.active-acme { border-color: var(--acme); color: var(--acme); }
+    button.active-globex { border-color: var(--globex); color: var(--globex); }
+    main {
+      display: grid;
+      grid-template-columns: 1.2fr 0.8fr;
+      gap: 16px;
+      padding: 16px 24px 32px;
+    }
+    @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+    section {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 16px;
+    }
+    h2 { margin: 0 0 12px; font-size: 0.95rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.92rem; }
+    th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+    input {
+      background: #0e1626;
+      color: var(--text);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 8px 10px;
+    }
+    pre {
+      background: #0a101c;
+      border-radius: 8px;
+      padding: 12px;
+      overflow: auto;
+      max-height: 280px;
+      font-size: 0.78rem;
+      color: #c9d6ee;
+    }
+    .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.75rem; }
+    .ok { background: #12372f; color: var(--accent); }
+    .warn { background: #3a2e12; color: var(--warn); }
+    .note { color: var(--muted); font-size: 0.85rem; line-height: 1.45; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Clearbay <span>ops console</span></h1>
+      <div class="sub">Multi-tenant 3PL demo — token tenant wins, spoof headers do not</div>
+    </div>
+    <div class="tenants">
+      <button id="btn-acme" class="active-acme" onclick="switchTenant('acme')">Acme 3PL</button>
+      <button id="btn-globex" onclick="switchTenant('globex')">Globex Logistics</button>
+    </div>
+  </header>
+  <main>
+    <div>
+      <section>
+        <h2>Inventory</h2>
+        <p class="note" id="tenant-line">Signed in as Acme. Same SKU (WIDGET-100) is a different row for Globex.</p>
+        <div class="row">
+          <input id="sku" value="WIDGET-100" placeholder="SKU prefix" />
+          <button class="primary" onclick="loadInventory()">Search</button>
+        </div>
+        <table>
+          <thead><tr><th>SKU</th><th>Location</th><th>Qty</th><th>Available</th><th>Supplier</th></tr></thead>
+          <tbody id="inventory-body"></tbody>
+        </table>
+      </section>
+      <section style="margin-top:16px">
+        <h2>Actions</h2>
+        <div class="row">
+          <button class="primary" onclick="mcpLookup()">MCP lookup SKU</button>
+          <button onclick="releaseWave()">Release wave W-100</button>
+          <button onclick="invoice()">Generate today's invoice</button>
+          <button onclick="retryJob()">Retry-demo job</button>
+        </div>
+        <p class="note">Writes go through the job worker (wave release, billing, retry). MCP rejects extra JSON fields.</p>
+      </section>
+    </div>
+    <section>
+      <h2>Session / response</h2>
+      <p><span class="pill ok" id="auth-pill">no token</span></p>
+      <pre id="out">Switch tenant or run an action.</pre>
+    </section>
+  </main>
+  <script>
+    const tenants = {
+      acme: { client_id: "acme-ops", client_secret: "acme-secret", label: "Acme 3PL" },
+      globex: { client_id: "globex-ops", client_secret: "globex-secret", label: "Globex Logistics" }
+    };
+    let current = "acme";
+    let token = null;
+
+    async function api(path, options = {}) {
+      const headers = { ...(options.headers || {}) };
+      if (token) headers.Authorization = "Bearer " + token;
+      const res = await fetch(path, { ...options, headers });
+      const text = await res.text();
+      let body;
+      try { body = JSON.parse(text); } catch { body = text; }
+      if (!res.ok) throw body;
+      return body;
+    }
+
+    async function switchTenant(name) {
+      current = name;
+      document.getElementById("btn-acme").className = name === "acme" ? "active-acme" : "";
+      document.getElementById("btn-globex").className = name === "globex" ? "active-globex" : "";
+      document.getElementById("tenant-line").textContent =
+        "Signed in as " + tenants[name].label + ". X-Tenant-Id spoofing is ignored; isolation is the JWT tid claim.";
+      await login();
+      await loadInventory();
+    }
+
+    async function login() {
+      const t = tenants[current];
+      const body = await api("/oauth/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ grant_type: "client_credentials", client_id: t.client_id, client_secret: t.client_secret })
+      });
+      token = body.access_token;
+      document.getElementById("auth-pill").textContent = t.client_id + " · JWT bound";
+      show({ token_type: body.token_type, expires_in: body.expires_in, tenant: t.label });
+    }
+
+    async function loadInventory() {
+      const sku = document.getElementById("sku").value;
+      const data = await api("/api/v1/inventory?sku=" + encodeURIComponent(sku));
+      const rows = (data.items || []).map(i =>
+        `<tr><td>${i.sku}</td><td>${i.location}</td><td>${i.quantity}</td><td>${i.available}</td><td>${i.supplier}</td></tr>`
+      ).join("");
+      document.getElementById("inventory-body").innerHTML = rows || "<tr><td colspan='5'>No rows for this tenant</td></tr>";
+      show(data);
+    }
+
+    async function mcpLookup() {
+      const sku = document.getElementById("sku").value;
+      const data = await api("/mcp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "inventory.lookup", arguments: { sku } } })
+      });
+      show(data);
+    }
+
+    async function releaseWave() {
+      const data = await api("/mcp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0", id: 2, method: "tools/call",
+          params: { name: "wave.release", arguments: { waveNumber: "W-100" }, idempotencyKey: "ui-wave-" + Date.now() }
+        })
+      });
+      show(data);
+    }
+
+    async function invoice() {
+      const d = new Date().toISOString().slice(0, 10);
+      const created = await api("/api/v1/invoices/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ periodStart: d, periodEnd: d })
+      });
+      for (let i = 0; i < 25; i++) {
+        const issued = await api("/api/v1/invoices/" + created.id);
+        if (issued.status === "ISSUED" || issued.status === "FAILED") {
+          show(issued);
+          return;
+        }
+        await new Promise(r => setTimeout(r, 200));
+      }
+      show(created);
+    }
+
+    async function retryJob() {
+      const created = await api("/api/v1/jobs/retry-demo", { method: "POST" });
+      for (let i = 0; i < 25; i++) {
+        const done = await api("/api/v1/jobs/" + created.id);
+        if (done.status === "SUCCEEDED" || done.status === "FAILED") {
+          show(done);
+          return;
+        }
+        await new Promise(r => setTimeout(r, 200));
+      }
+      show(created);
+    }
+
+    function show(obj) {
+      document.getElementById("out").textContent = JSON.stringify(obj, null, 2);
+    }
+
+    switchTenant("acme").catch(err => show(err));
+  </script>
+</body>
+</html>
