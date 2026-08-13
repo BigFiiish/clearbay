@@ -188,6 +188,29 @@ class ClearbayApplicationTests {
 				.andExpect(status().isBadRequest());
 	}
 
+	@Test
+	void auditLogIsReadableForCurrentTenant() throws Exception {
+		String acme = token("acme-ops", "acme-secret");
+		mockMvc.perform(post("/mcp")
+						.header("Authorization", "Bearer " + acme)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"inventory.lookup","arguments":{"sku":"WIDGET-100","hack":true}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.error.message").exists());
+
+		mockMvc.perform(get("/api/v1/audit").header("Authorization", "Bearer " + acme))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.items[?(@.tool=='inventory.lookup' && @.status=='REJECTED')]").isNotEmpty())
+				.andExpect(jsonPath("$.items[?(@.actor=='acme-ops')]").isNotEmpty());
+
+		String globex = token("globex-ops", "globex-secret");
+		mockMvc.perform(get("/api/v1/audit").header("Authorization", "Bearer " + globex))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.count").value(0));
+	}
+
 	private String token(String clientId, String secret) throws Exception {
 		MvcResult result = mockMvc.perform(post("/oauth/token")
 						.contentType(MediaType.APPLICATION_JSON)

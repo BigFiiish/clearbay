@@ -122,6 +122,14 @@
         </div>
         <p class="note">Writes go through the job worker (wave release, billing, retry). MCP rejects extra JSON fields. Switch to Acme read-only and try a write — you should get 403.</p>
       </section>
+      <section style="margin-top:16px">
+        <h2>Audit log</h2>
+        <p class="note">Tenant-scoped MCP calls. Extra JSON fields show up as REJECTED.</p>
+        <table>
+          <thead><tr><th>Time</th><th>Actor</th><th>Tool</th><th>Status</th></tr></thead>
+          <tbody id="audit-body"></tbody>
+        </table>
+      </section>
     </div>
     <section>
       <h2>Session / response</h2>
@@ -158,6 +166,7 @@
         "Signed in as " + tenants[name].label + ". Writes (wave / invoice / retry) require ROLE_OPS; read-only gets 403.";
       await login();
       await loadInventory();
+      await loadAudit();
     }
 
     async function login() {
@@ -184,6 +193,22 @@
       } catch (err) { show(err); }
     }
 
+    async function loadAudit() {
+      try {
+        const data = await api("/api/v1/audit?limit=12");
+        const rows = (data.items || []).map(i =>
+          `<tr><td>${esc((i.createdAt || "").replace("T", " ").slice(0, 19))}</td><td>${esc(i.actor)}</td><td>${esc(i.tool)}</td><td><span class="pill ${i.status === "SUCCEEDED" ? "ok" : "warn"}">${esc(i.status)}</span></td></tr>`
+        ).join("");
+        document.getElementById("audit-body").innerHTML = rows || "<tr><td colspan='4'>No MCP calls yet</td></tr>";
+      } catch (err) {
+        document.getElementById("audit-body").innerHTML = "<tr><td colspan='4'>Could not load audit</td></tr>";
+      }
+    }
+
+    function esc(value) {
+      return String(value ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;" }[c]));
+    }
+
     async function mcpLookup() {
       try {
         const sku = document.getElementById("sku").value;
@@ -193,6 +218,7 @@
           body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "inventory.lookup", arguments: { sku } } })
         });
         show(data);
+        await loadAudit();
       } catch (err) { show(err); }
     }
 
@@ -208,6 +234,7 @@
         });
         show(data);
         await loadInventory();
+        await loadAudit();
       } catch (err) { show(err); }
     }
 
@@ -219,7 +246,7 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ periodStart: d, periodEnd: d })
         });
-        for (let i = 0; i < 25; i++) {
+        for (let i = 0; i < 40; i++) {
           const issued = await api("/api/v1/invoices/" + created.id);
           if (issued.status === "ISSUED" || issued.status === "FAILED") {
             show(issued);
@@ -234,7 +261,7 @@
     async function retryJob() {
       try {
         const created = await api("/api/v1/jobs/retry-demo", { method: "POST" });
-        for (let i = 0; i < 25; i++) {
+        for (let i = 0; i < 40; i++) {
           const done = await api("/api/v1/jobs/" + created.id);
           if (done.status === "SUCCEEDED" || done.status === "FAILED") {
             show(done);

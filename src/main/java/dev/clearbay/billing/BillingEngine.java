@@ -42,6 +42,11 @@ public class BillingEngine {
 	}
 
 	@Transactional
+	public InvoiceView requestGenerateView(LocalDate periodStart, LocalDate periodEnd) {
+		return InvoiceView.from(requestGenerate(periodStart, periodEnd));
+	}
+
+	@Transactional
 	public Invoice requestGenerate(LocalDate periodStart, LocalDate periodEnd) {
 		UUID tenantId = TenantContext.require();
 		String key = periodStart + "|" + periodEnd;
@@ -56,6 +61,11 @@ public class BillingEngine {
 			jobs.enqueue(JobRecord.Type.INVOICE_GENERATE, invoice.getId().toString());
 			return invoice;
 		});
+	}
+
+	@Transactional(readOnly = true)
+	public InvoiceView getView(UUID invoiceId) {
+		return InvoiceView.from(get(invoiceId));
 	}
 
 	@Transactional(readOnly = true)

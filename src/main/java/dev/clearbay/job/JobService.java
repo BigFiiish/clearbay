@@ -4,14 +4,17 @@ import dev.clearbay.billing.BillingEngine;
 import dev.clearbay.tenant.TenantContext;
 import dev.clearbay.wave.WaveService;
 import jakarta.persistence.EntityManager;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
 import org.hibernate.Session;
 import org.slf4j.MDC;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -25,6 +28,7 @@ public class JobService {
 	private final BillingEngine billing;
 	private final JobService self;
 	private final boolean asyncJobs;
+	private final Duration retryBackoff;
 
 	public JobService(
 			JobRepository jobs,
@@ -32,13 +36,15 @@ public class JobService {
 			@Lazy WaveService waves,
 			@Lazy BillingEngine billing,
 			@Lazy JobService self,
-			@org.springframework.beans.factory.annotation.Value("${clearbay.jobs.async:true}") boolean asyncJobs) {
+			@Value("${clearbay.jobs.async:true}") boolean asyncJobs,
+			@Value("${clearbay.jobs.retry-backoff:PT0.2S}") Duration retryBackoff) {
 		this.jobs = jobs;
 		this.entityManager = entityManager;
 		this.waves = waves;
 		this.billing = billing;
 		this.self = self;
 		this.asyncJobs = asyncJobs;
+		this.retryBackoff = retryBackoff;
 	}
 
 	@Transactional
@@ -47,24 +53,49 @@ public class JobService {
 		job.setType(type);
 		job.setPayload(payload);
 		job.setStatus(JobRecord.Status.PENDING);
+		job.setNextAttemptAt(Instant.now());
 		jobs.saveAndFlush(job);
 		UUID jobId = job.getId();
-		if (!asyncJobs) {
-			self.executeJob(jobId);
-			return jobs.findById(jobId).orElse(job);
-		}
+		Runnable start = () -> {
+			if (asyncJobs) {
+				self.runJob(jobId);
+			}
+			else {
+				drain(jobId);
+			}
+		};
 		if (TransactionSynchronizationManager.isSynchronizationActive()) {
 			TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
 				@Override
 				public void afterCommit() {
-					self.runJob(jobId);
+					start.run();
 				}
 			});
 		}
 		else {
-			self.runJob(jobId);
+			start.run();
 		}
 		return job;
+	}
+
+	@Transactional(readOnly = true)
+	public void runDueJobs() {
+		for (UUID jobId : jobs.findDueIds(JobRecord.Status.PENDING, Instant.now())) {
+			self.runJob(jobId);
+		}
+	}
+
+	private void drain(UUID jobId) {
+		for (int i = 0; i < 8; i++) {
+			JobRecord current = jobs.findById(jobId).orElseThrow();
+			if (current.getStatus() != JobRecord.Status.PENDING) {
+				return;
+			}
+			if (current.getNextAttemptAt().isAfter(Instant.now())) {
+				return;
+			}
+			self.executeJob(jobId);
+		}
 	}
 
 	@Transactional(readOnly = true)
@@ -82,48 +113,49 @@ public class JobService {
 		self.executeJob(jobId);
 	}
 
-	@Transactional
+	@Transactional(propagation = Propagation.REQUIRES_NEW)
 	public void executeJob(UUID jobId) {
+		int claimed = jobs.claim(jobId, JobRecord.Status.RUNNING, JobRecord.Status.PENDING, Instant.now());
+		if (claimed == 0) {
+			return;
+		}
 		JobRecord job = jobs.findById(jobId).orElseThrow();
 		TenantContext.set(job.getTenantId());
 		MDC.put("tenantId", job.getTenantId().toString());
 		MDC.put("requestId", "job-" + jobId);
 		entityManager.unwrap(Session.class).enableFilter("tenantFilter").setParameter("tenantId", job.getTenantId());
 		try {
-			while (true) {
-				job.setAttempts(job.getAttempts() + 1);
-				job.setStatus(JobRecord.Status.RUNNING);
-				job.setUpdatedAt(Instant.now());
-				try {
-					switch (job.getType()) {
-						case WAVE_RELEASE -> waves.processRelease(UUID.fromString(job.getPayload()));
-						case INVOICE_GENERATE -> billing.processGenerate(UUID.fromString(job.getPayload()));
-						case DEMO_RETRY -> {
-							if (job.getAttempts() < 3) {
-								throw new TransientJobException("simulated flake");
-							}
+			job.setAttempts(job.getAttempts() + 1);
+			job.setUpdatedAt(Instant.now());
+			try {
+				switch (job.getType()) {
+					case WAVE_RELEASE -> waves.processRelease(UUID.fromString(job.getPayload()));
+					case INVOICE_GENERATE -> billing.processGenerate(UUID.fromString(job.getPayload()));
+					case DEMO_RETRY -> {
+						if (job.getAttempts() < 3) {
+							throw new TransientJobException("simulated flake");
 						}
 					}
-					job.setStatus(JobRecord.Status.SUCCEEDED);
-					job.setLastError(null);
-					return;
 				}
-				catch (TransientJobException ex) {
-					job.setLastError(ex.getMessage());
-					if (job.getAttempts() >= job.getMaxAttempts()) {
-						job.setStatus(JobRecord.Status.FAILED);
-						return;
-					}
-					job.setStatus(JobRecord.Status.PENDING);
-				}
-				catch (RuntimeException ex) {
-					job.setLastError(ex.getMessage());
+				job.setStatus(JobRecord.Status.SUCCEEDED);
+				job.setLastError(null);
+			}
+			catch (TransientJobException ex) {
+				job.setLastError(ex.getMessage());
+				if (job.getAttempts() >= job.getMaxAttempts()) {
 					job.setStatus(JobRecord.Status.FAILED);
-					return;
 				}
-				finally {
-					job.setUpdatedAt(Instant.now());
+				else {
+					job.setStatus(JobRecord.Status.PENDING);
+					job.setNextAttemptAt(Instant.now().plus(retryBackoff.multipliedBy(Math.max(1, job.getAttempts()))));
 				}
+			}
+			catch (RuntimeException ex) {
+				job.setLastError(ex.getMessage());
+				job.setStatus(JobRecord.Status.FAILED);
+			}
+			finally {
+				job.setUpdatedAt(Instant.now());
 			}
 		}
 		finally {

@@ -6,7 +6,7 @@ spring:
     username: clearbay
     password: clearbay
   jpa:
-    open-in-view: true
+    open-in-view: false
     hibernate:
       ddl-auto: validate
     properties:
@@ -31,6 +31,8 @@ clearbay:
     token-ttl: PT1H
   jobs:
     async: true
+    retry-backoff: PT0.2S
+    poll-ms: 200
 
 logging:
   pattern:

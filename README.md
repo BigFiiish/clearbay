@@ -24,7 +24,7 @@ Resume bullets are easy to claim and hard to show. Clearbay is a small, runnable
 | Sub-second inventory search | One JPQL query (no N+1). Composite index `(tenant_id, sku)`. Cache key is `tenantId:version:sku:location` so Redis cannot leak across tenants. Mutating a wave bumps that tenant's version (other tenants keep their cache). |
 | MCP action layer | JSON-RPC `tools/list` + `tools/call` with JSON Schema, unknown-field rejection, idempotent writes, audit log. Write tools require `ROLE_OPS`. |
 | Billing engine | Pricing rules, billing period, supplier grouping, currency + payment terms, idempotent invoice generation. |
-| Async + retry | Jobs persist first, run after commit, retry transient failures up to 3 attempts. |
+| Async + retry | Jobs persist first, run after commit. Transient failures reschedule via `next_attempt_at`; a poller claims due rows. |
 | Request tracing | Every response has `X-Request-Id`. Logs include `request` + `tenant`. Inventory search records a Micrometer timer. |
 
 ## Quick start
@@ -100,7 +100,8 @@ JWT (tid + roles) → TenantInterceptor → Hibernate filter + TenantContext
                 ├─ POST /api/v1/invoices/generate     ROLE_OPS
                 └─ POST /mcp                  schema → role check → execute → audit
                             │
-                            └─ jobs table → @Async worker (retry on TransientJobException)
+                            └─ jobs table → afterCommit worker
+                                 transient fail → PENDING + next_attempt_at → poller claim
 ```
 
 Production would use a real authorization server (Keycloak, Cognito) instead of the built-in `/oauth/token`. The important part is the same: **tenant in the token, never from the client body**.
@@ -110,11 +111,12 @@ Production would use a real authorization server (Keycloak, Cognito) instead of 
 1. **Isolation is a data-layer problem.** A header the client sends is not a security boundary. The test `tenantTokenIgnoresSpoofedHeader` exists to make that explicit.
 2. **Authentication is not authorization.** JWT `roles` are mapped to Spring authorities. `acme-read` can search; wave release / invoice generate / MCP writes return 403. Test: `readRoleCanSearchButCannotWrite`.
 3. **Cache keys are a security concern.** Keys are `tenantId:version:sku:location`. A shared Redis without the tenant prefix would be a cross-tenant leak. Writes bump **that tenant's** version so other tenants keep their cache. Test: `waveReleaseBumpsTenantCacheSoAvailableQtyUpdates`.
-4. **N+1 vs one query.** Search is a single `SELECT` with optional `LIKE` on an indexed `(tenant_id, sku)`. Wave load uses `JOIN FETCH` so lines are not lazy-loaded in a loop.
-5. **MCP guardrails.** Unknown JSON fields are rejected before execution. Writes require an idempotency key, `ROLE_OPS`, and replay from `audit_logs`.
+4. **N+1 vs one query.** Search is a single `SELECT` with optional `LIKE` on an indexed `(tenant_id, sku)`. Wave load uses `JOIN FETCH` so lines are not lazy-loaded in a loop. `open-in-view` is **false**; views are mapped before the session closes.
+5. **MCP guardrails.** Unknown JSON fields are rejected before execution. Writes require an idempotency key, `ROLE_OPS`, and replay from `audit_logs`. `GET /api/v1/audit` is the read side of that log.
 6. **Billing is configuration, not a fork.** Rules are per tenant (rate, currency, payment terms, optional supplier). Invoice generation is idempotent on `(tenant, period)`.
-7. **Jobs after commit.** Workers start `afterCommit` so they never race the insert. Transient failures retry; exhausted attempts go to `FAILED`.
-8. **You cannot debug isolation bugs without request context.** `X-Request-Id` is echoed on every response; logs include `request` and `tenant`; inventory search emits `clearbay.inventory.search`.
+7. **Jobs after commit, retries later.** Workers start `afterCommit` so they never race the insert. Transient failures go back to `PENDING` with `next_attempt_at`; a scheduler claims due rows. Exhausted attempts go to `FAILED`.
+8. **Optimistic locking on waves.** Concurrent releases increment `version`; the loser gets 409 and the transaction rolls back, so inventory is not double-reserved.
+9. **You cannot debug isolation bugs without request context.** `X-Request-Id` is echoed on every response; logs include `request` and `tenant`; inventory search emits `clearbay.inventory.search`.
 
 ## API
 
@@ -126,6 +128,7 @@ Production would use a real authorization server (Keycloak, Cognito) instead of 
 | GET/POST | `/api/v1/waves/{waveNumber}` `/release` | Wave + async release |
 | POST/GET | `/api/v1/invoices/generate` `/{id}` | Billing engine |
 | GET | `/api/v1/jobs/{id}` | Job status |
+| GET | `/api/v1/audit` | Recent MCP audit rows for this tenant |
 | POST | `/mcp` | JSON-RPC tools/list and tools/call |
 
 ## License

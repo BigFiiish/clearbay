@@ -34,6 +34,11 @@ public class WaveService {
 	}
 
 	@Transactional(readOnly = true)
+	public WaveView getView(String waveNumber) {
+		return WaveView.from(get(waveNumber));
+	}
+
+	@Transactional(readOnly = true)
 	public Wave get(String waveNumber) {
 		return waves.findWithLines(TenantContext.require(), waveNumber)
 				.orElseThrow(() -> new NotFoundException("wave not found"));

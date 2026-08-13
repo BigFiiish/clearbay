@@ -9,6 +9,7 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.FetchType;
 import jakarta.persistence.OneToMany;
 import jakarta.persistence.Table;
+import jakarta.persistence.Version;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -32,6 +33,10 @@ public class Wave extends TenantEntity {
 
 	@Column(name = "released_at")
 	private Instant releasedAt;
+
+	@Version
+	@Column(nullable = false)
+	private int version;
 
 	@OneToMany(mappedBy = "wave", fetch = FetchType.LAZY, cascade = CascadeType.ALL)
 	private List<WaveLine> lines = new ArrayList<>();

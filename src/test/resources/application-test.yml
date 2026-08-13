@@ -22,3 +22,4 @@ spring:
 clearbay:
   jobs:
     async: false
+    retry-backoff: PT0S

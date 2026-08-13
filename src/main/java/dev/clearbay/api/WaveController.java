@@ -22,7 +22,7 @@ public class WaveController {
 
 	@GetMapping("/{waveNumber}")
 	public WaveService.WaveView get(@PathVariable String waveNumber) {
-		return WaveService.WaveView.from(waves.get(waveNumber));
+		return waves.getView(waveNumber);
 	}
 
 	@PreAuthorize("hasRole('" + Roles.OPS + "')")

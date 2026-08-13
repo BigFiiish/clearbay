@@ -5,8 +5,10 @@ import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.stereotype.Service;
 
@@ -48,6 +50,30 @@ class AuditLog {
 		return id;
 	}
 
+	UUID getTenantId() {
+		return tenantId;
+	}
+
+	String getActor() {
+		return actor;
+	}
+
+	String getSource() {
+		return source;
+	}
+
+	String getTool() {
+		return tool;
+	}
+
+	String getArgumentsText() {
+		return argumentsText;
+	}
+
+	Instant getCreatedAt() {
+		return createdAt;
+	}
+
 	void setTenantId(UUID tenantId) {
 		this.tenantId = tenantId;
 	}
@@ -87,11 +113,17 @@ class AuditLog {
 	void setIdempotencyKey(String idempotencyKey) {
 		this.idempotencyKey = idempotencyKey;
 	}
+
+	String getIdempotencyKey() {
+		return idempotencyKey;
+	}
 }
 
 interface AuditLogRepository extends JpaRepository<AuditLog, UUID> {
 
 	Optional<AuditLog> findByTenantIdAndIdempotencyKey(UUID tenantId, String idempotencyKey);
+
+	List<AuditLog> findByTenantIdOrderByCreatedAtDesc(UUID tenantId, org.springframework.data.domain.Pageable pageable);
 }
 
 @Service
@@ -131,5 +163,36 @@ public class AuditService {
 		log.setStatus(status);
 		log.setIdempotencyKey(idempotencyKey);
 		logs.save(log);
+	}
+
+	public List<AuditView> recent(UUID tenantId, int limit) {
+		int size = Math.min(Math.max(limit, 1), 50);
+		return logs.findByTenantIdOrderByCreatedAtDesc(tenantId, PageRequest.of(0, size)).stream()
+				.map(AuditView::from)
+				.toList();
+	}
+
+	public record AuditView(
+			UUID id,
+			String actor,
+			String source,
+			String tool,
+			String arguments,
+			String result,
+			String status,
+			String idempotencyKey,
+			Instant createdAt) {
+		static AuditView from(AuditLog log) {
+			return new AuditView(
+					log.getId(),
+					log.getActor(),
+					log.getSource(),
+					log.getTool(),
+					log.getArgumentsText(),
+					log.getResultText(),
+					log.getStatus(),
+					log.getIdempotencyKey(),
+					log.getCreatedAt());
+		}
 	}
 }

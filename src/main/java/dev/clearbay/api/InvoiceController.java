@@ -31,12 +31,12 @@ public class InvoiceController {
 		if (request.periodStart().isAfter(request.periodEnd())) {
 			throw new BadRequestException("periodStart must be on or before periodEnd");
 		}
-		return BillingEngine.InvoiceView.from(billing.requestGenerate(request.periodStart(), request.periodEnd()));
+		return billing.requestGenerateView(request.periodStart(), request.periodEnd());
 	}
 
 	@GetMapping("/{id}")
 	public BillingEngine.InvoiceView get(@PathVariable UUID id) {
-		return BillingEngine.InvoiceView.from(billing.get(id));
+		return billing.getView(id);
 	}
 
 	public record GenerateRequest(

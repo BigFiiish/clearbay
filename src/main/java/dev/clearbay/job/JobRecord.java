@@ -48,6 +48,9 @@ public class JobRecord extends TenantEntity {
 	@Column(name = "updated_at", nullable = false)
 	private Instant updatedAt = Instant.now();
 
+	@Column(name = "next_attempt_at", nullable = false)
+	private Instant nextAttemptAt = Instant.now();
+
 	public Type getType() {
 		return type;
 	}
@@ -102,5 +105,13 @@ public class JobRecord extends TenantEntity {
 
 	public void setUpdatedAt(Instant updatedAt) {
 		this.updatedAt = updatedAt;
+	}
+
+	public Instant getNextAttemptAt() {
+		return nextAttemptAt;
+	}
+
+	public void setNextAttemptAt(Instant nextAttemptAt) {
+		this.nextAttemptAt = nextAttemptAt;
 	}
 }
